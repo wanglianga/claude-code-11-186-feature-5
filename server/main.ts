@@ -6,6 +6,7 @@ import { pool, migrate, seed, DATABASE_URL } from './db';
 import { createBroker } from './bus';
 import { WSHub } from './ws';
 import { CabinetSimulator } from './device';
+import { VoiceManager } from './voice';
 import { createApiRouter, type FaultState } from './routes';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -38,11 +39,13 @@ async function main() {
   const sim = new CabinetSimulator(pool, broker);
   const faults: FaultState = { profileQueryDown: false };
   const hub = new WSHub(broker);
+  const voice = new VoiceManager(pool, broker);
+  voice.start();
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  app.use('/api', createApiRouter({ broker, hub, sim, faults, adminToken: ADMIN_TOKEN }));
+  app.use('/api', createApiRouter({ broker, hub, sim, voice, faults, adminToken: ADMIN_TOKEN }));
 
   const server = http.createServer(app);
   hub.attach(server);
@@ -66,6 +69,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     console.log(`[boot] received ${signal}, shutting down...`);
     sim.clearTimers();
+    voice.close();
     server.close();
     await broker.close().catch(() => undefined);
     await pool.end().catch(() => undefined);

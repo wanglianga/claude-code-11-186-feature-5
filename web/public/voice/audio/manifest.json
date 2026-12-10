@@ -1,0 +1,75 @@
+{
+  "kind": "luggage-voice-samples",
+  "version": 1,
+  "generator": "scripts/gen-voice-audio.mjs",
+  "generatedAt": "2026-12-10T05:29:42.760Z",
+  "sampleRate": 22050,
+  "channels": 1,
+  "bitsPerSample": 16,
+  "policy": "音频为合成提示音，不含姓名/回执码/PIN；文案模板仅含顾客序称与格口编号",
+  "clips": [
+    {
+      "state": "pending_confirmation",
+      "utteranceId": "voice-pending",
+      "file": "voice-pending.wav",
+      "label": "仍待确认",
+      "aliases": [
+        "waiting",
+        "pending",
+        "wait"
+      ],
+      "textTemplate": "{customer}，格口 {locker}：寄存指令已发出，设备回执仍待确认，请稍候，可随时点重听。",
+      "signature": "E5-A5 双音反复(三角波) + E4 低频等待脉冲 + B5 未解决长音",
+      "durationSec": 1.762,
+      "bytes": 77732,
+      "sha256": "df7acd027ef748bca0318623e611e48474357a3b6787d63bef075a6ddb953fde"
+    },
+    {
+      "state": "opened_items_remain",
+      "utteranceId": "voice-items-remain",
+      "file": "voice-items-remain.wav",
+      "label": "门已开但格内留物",
+      "aliases": [
+        "items_remain",
+        "open_items",
+        "remain"
+      ],
+      "textTemplate": "{customer}，格口 {locker}：柜门已打开，回执显示格内已有物品，请确认物品放好后，点击关门落锁。",
+      "signature": "G4-C5-E5 开门上行(三角波+谐波) + 988/1319Hz 传感器双哔 + C4 低提示",
+      "durationSec": 1.862,
+      "bytes": 82142,
+      "sha256": "9b1b46a3b6ae38d5260c5e4b11467d021e9e7f851b6bdff63061b290a2a38358"
+    },
+    {
+      "state": "locked",
+      "utteranceId": "voice-locked",
+      "file": "voice-locked.wav",
+      "label": "已落锁",
+      "aliases": [
+        "locked",
+        "lock_confirmed"
+      ],
+      "textTemplate": "{customer}，格口 {locker}：柜门已关闭并落锁，本次操作结果已确认，请按屏幕提示进行下一步；语音不会播报回执码。",
+      "signature": "锁舌噪声咔哒 + C5-E5-G5-C6 解决琶音 + C 大调终止和弦",
+      "durationSec": 1.612,
+      "bytes": 71116,
+      "sha256": "ae91e208a564f17719e76e7ea5fce4186f6c8910e70bb9d57ab09b756caa8dac"
+    },
+    {
+      "state": "next_step",
+      "utteranceId": "voice-next",
+      "file": "voice-next.wav",
+      "label": "正常下一步",
+      "aliases": [
+        "next",
+        "proceed",
+        "normal"
+      ],
+      "textTemplate": "{customer}，格口 {locker}：柜门已打开，请放入登记的物品，然后点击「已放入，关门落锁」。",
+      "signature": "C5-D5-E5-G5 快速音阶(正弦) + 轻三连点 + G5-C6 前进双音",
+      "durationSec": 1.512,
+      "bytes": 66706,
+      "sha256": "0c407ecee973ff90a2e576c2aafb79f5824d019ac57ab936a3903a5cd7582eff"
+    }
+  ]
+}

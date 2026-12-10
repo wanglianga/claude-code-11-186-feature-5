@@ -7,15 +7,20 @@
     "node": ">=20"
   },
   "scripts": {
+    "gen:voice": "node scripts/gen-voice-audio.mjs",
+    "gen:voice:check": "node scripts/gen-voice-audio.mjs --check",
     "dev:server": "tsx watch server/main.ts",
     "dev:web": "vite",
-    "build:web": "vite build",
+    "build:web": "node scripts/gen-voice-audio.mjs && vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "build": "npm run build:web && npm run build:server",
     "start": "node dist/server/main.js",
     "verify": "npm run build && node tests/acceptance.mjs",
     "verify:run": "node tests/acceptance.mjs",
-    "verify:ui": "node tests/acceptance.mjs --headed"
+    "verify:ui": "node tests/acceptance.mjs --headed",
+    "verify:voice": "npm run build && node tests/voice-drill.mjs",
+    "verify:voice:run": "node tests/voice-drill.mjs",
+    "verify:voice:ui": "node tests/voice-drill.mjs --headed"
   },
   "dependencies": {
     "express": "^4.21.2",

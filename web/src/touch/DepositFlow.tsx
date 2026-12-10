@@ -4,6 +4,7 @@ import { metrics } from '../lib/metrics';
 import { realtime } from '../lib/realtime';
 import { navigate } from '../lib/router';
 import { toast, Spinner } from '../components/kit';
+import VoicePanel from './VoicePanel';
 
 type Step = 'setup' | 'opening' | 'locking' | 'done';
 interface Line { name: string; qty: number }
@@ -244,6 +245,9 @@ export default function DepositFlow() {
             </button>
             <button className="btn btn-ghost" data-testid="touch-step-aside" onClick={stepAside}>先让开，稍后回来办</button>
           </div>
+
+          {/* 双端语音指引：柜端首播等待/结果，可重听、可移交手机 */}
+          <VoicePanel businessSessionId={session?.id ?? ''} items={lines} />
         </div>
       </section>
     );

@@ -5,6 +5,8 @@ import { pinSha } from './schema';
 import type { Broker } from './bus';
 import type { WSHub } from './ws';
 import type { CabinetSimulator } from './device';
+import type { VoiceManager } from './voice';
+import { VOICE_CATALOG } from './voice';
 import {
   httpError, normalizeItems, lockerDTO, sessionDTO, commandDTO, receiptDTO, ledgerDTO, verifyDTO,
   createDeposit, placeItems, retrieveOne, addItems, midClose, releaseStart, releaseFinish,
@@ -18,6 +20,7 @@ export interface RouteDeps {
   broker: Broker;
   hub: WSHub;
   sim: CabinetSimulator;
+  voice: VoiceManager;
   faults: FaultState;
   adminToken: string;
 }
@@ -71,7 +74,7 @@ function requireAdmin(deps: RouteDeps) {
 
 export function createApiRouter(deps: RouteDeps): Router {
   const router = Router();
-  const { broker, sim, faults } = deps;
+  const { broker, sim, faults, voice } = deps;
 
   // ---------- 通用 ----------
   router.get('/health', (_req, res) => {
@@ -413,6 +416,90 @@ export function createApiRouter(deps: RouteDeps): Router {
 
   router.post('/admin/device/inject-late/:commandId', requireAdmin(deps), wrap(async (req, res) => {
     res.json(await sim.injectLate(req.params.commandId));
+  }));
+
+  // ---------- 双端语音指引（柜端 + 顾客手机） ----------
+  router.get('/voice/catalog', wrap(async (_req, res) => {
+    res.json({ catalog: VOICE_CATALOG, audioBase: '/voice/audio' });
+  }));
+
+  // 柜端在办理页挂载时创建/取回语音会话（幂等绑定业务办理单）
+  router.post('/voice/sessions', wrap(async (req, res) => {
+    const businessSessionId = String(req.body?.businessSessionId ?? '');
+    if (!/^LS-[0-9]{8}-[0-9]{4}$/.test(businessSessionId)) {
+      throw httpError(400, 'BAD_SESSION_ID', '缺少有效的办理单 id');
+    }
+    const touchId = touchIdOf(req.body);
+    const endpointId = req.body?.endpointId ? String(req.body.endpointId).slice(0, 80) : `cabinet:${touchId}`;
+    const result = await voice.createSession({
+      businessSessionId, touchId, endpointId, items: req.body?.items,
+    });
+    res.status(201).json(result);
+  }));
+
+  router.get('/voice/sessions/:id', wrap(async (req, res) => {
+    const snap = await voice.getSnapshot(req.params.id);
+    if (!snap) throw httpError(404, 'VOICE_SESSION_NOT_FOUND', '语音会话不存在');
+    res.json(snap);
+  }));
+
+  // 客户端播报/重听/停止/传输记录上报
+  router.post('/voice/sessions/:id/events', wrap(async (req, res) => {
+    const events = Array.isArray(req.body?.events) ? req.body.events : [];
+    const endpointId = String(req.body?.endpointId ?? 'unknown');
+    const inserted = await voice.recordEvents(req.params.id, events.map((e: any) => ({ ...e, endpointId })));
+    res.json({ ok: true, inserted });
+  }));
+
+  router.get('/voice/sessions/:id/records', wrap(async (req, res) => {
+    res.json({ records: await voice.listRecords(req.params.id), evidence: await voice.listEvidence(req.params.id) });
+  }));
+
+  // 发起移交（生成工单与手机链接；租约在对方接受时才易主）
+  router.post('/voice/sessions/:id/transfer', wrap(async (req, res) => {
+    const endpointId = String(req.body?.endpointId ?? 'unknown').slice(0, 80);
+    const targetRole = req.body?.targetRole === 'cabinet' ? 'cabinet' : 'phone';
+    res.status(201).json(await voice.createTransfer(req.params.id, { endpointId, targetRole }));
+  }));
+
+  // 手机打开链接：查看工单与当前最新可证结果
+  router.get('/voice/tickets/:token', wrap(async (req, res) => {
+    const t = await voice.getTicket(req.params.token);
+    if (!t) throw httpError(404, 'TICKET_NOT_FOUND', '移交令牌不存在或已失效');
+    res.json(t);
+  }));
+
+  // 接受移交（手机链接自动接受 / 页内横幅按钮）
+  router.post('/voice/tickets/:token/accept', wrap(async (req, res) => {
+    const endpointId = String(req.body?.endpointId ?? `phone:${randomUUID().replace(/-/g, '').slice(0, 12)}`).slice(0, 80);
+    res.json(await voice.acceptTicket(req.params.token, endpointId));
+  }));
+
+  // 验收/演练专用：按权威序次注入语音证据（可构造“新回执先到、同指令较早序次待确认回执后到”）
+  router.post('/admin/voice/inject-evidence', requireAdmin(deps), wrap(async (req, res) => {
+    const vsId = String(req.body?.voiceSessionId ?? '');
+    const rank = Number(req.body?.rank);
+    const state = String(req.body?.state ?? '');
+    if (!vsId) throw httpError(400, 'VOICE_SESSION_REQUIRED', '缺少 voiceSessionId');
+    if (!Number.isInteger(rank)) throw httpError(400, 'BAD_RANK', '缺少整数 rank');
+    const result = await voice.ingestEvidence(vsId, {
+      rank,
+      state: state as any,
+      commandId: req.body?.commandId ? String(req.body.commandId) : undefined,
+      source: 'drill_receipt',
+      eventId: req.body?.eventId ? String(req.body.eventId) : `vev_${randomUUID().replace(/-/g, '')}`,
+      payload: req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {},
+      text: req.body?.text ? String(req.body.text) : undefined,
+    });
+    res.json(result);
+  }));
+
+  router.get('/admin/voice/sessions', requireAdmin(deps), wrap(async (_req, res) => {
+    res.json({ sessions: await voice.listSessions() });
+  }));
+
+  router.get('/admin/voice/sessions/:id/records', requireAdmin(deps), wrap(async (req, res) => {
+    res.json({ records: await voice.listRecords(req.params.id), evidence: await voice.listEvidence(req.params.id) });
   }));
 
   // 错误处理（放在最后）

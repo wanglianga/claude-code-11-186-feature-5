@@ -27,3 +27,33 @@ services:
         node -v
         test -d node_modules/playwright || npm ci
         node tests/acceptance.mjs
+
+  # 特征 5：双 Chromium × 6Mbps/80ms 语音接力演练（实际录音声学核对 + 500ms/150ms 门禁）
+  # 用法：
+  #   docker compose -f docker-compose.yml -f docker-compose.verify.yml build app
+  #   docker compose -f docker-compose.yml -f docker-compose.verify.yml up -d db redis app
+  #   docker compose -f docker-compose.yml -f docker-compose.verify.yml run --rm verify-voice
+  # 产物：./verification/voice-drill.json、voice-timings.csv、语音演练记录.md、audio/recordings/
+  verify-voice:
+    image: mcr.microsoft.com/playwright:v1.49.1-noble
+    container_name: luggage-verify-voice
+    working_dir: /work
+    volumes:
+      - ./:/work
+    environment:
+      BASE_URL: http://app:8080
+      ADMIN_TOKEN: luggage-local-admin
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      TZ: Asia/Shanghai
+    depends_on:
+      app:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        node -v
+        test -d node_modules/playwright || npm ci
+        node scripts/gen-voice-audio.mjs --check
+        node tests/voice-drill.mjs

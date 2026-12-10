@@ -11,8 +11,10 @@ COPY package.json package-lock.json ./
 RUN npm ci || npm install
 
 COPY tsconfig.server.json tsconfig.web.json vite.config.ts ./
+COPY scripts ./scripts
 COPY server ./server
 COPY web ./web
+# build:web 会先运行 scripts/gen-voice-audio.mjs 生成四类语音样本到 web/public/voice/audio
 RUN npm run build
 
 # ---------- 运行阶段 ----------

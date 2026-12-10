@@ -4,6 +4,8 @@
 
 覆盖题目全部业务动作：**选格 → 初存 → 中途取放（只取一件继续用格）→ 找回办理（凭原回执 / 无回执待核）→ 最终释放**；并保证：
 
+- **特征 5 双端语音接力**：柜端与顾客手机（`#/phone?h=`）均可办理/重听；四类可生成音频样本区分「仍待确认 / 门已开但格内留物 / 已落锁 / 正常下一步」；证据按权威序次归约（晚到旧回执不回退）、移交租约互斥、取得结果 ≤500ms 开声、移交/作废旧端 ≤150ms 停声，双 Chromium 6Mbps/80ms 演练并以实际录音核对（46/46，详见下文「特征 5」）；语音不读姓名或凭据；
+
 - 已结束办理立即释放柜格与触屏前台工位租约；
 - 晚到/重复设备回执只按原指令（commandId/sessionId）归属，绝不改动下一位顾客的柜格；
 - 已落锁但仍有物品时，最终释放被服务端拒绝（`rejected_items_remain`）；
@@ -16,29 +18,40 @@
 .
 ├── web/                     # 前端（React + TS + Vite，单应用 hash 路由）
 │   ├── index.html
+│   ├── public/voice/audio/  # 四类语音样本 WAV + manifest（生成器产物，随构建发布）
 │   └── src/
-│       ├── App.tsx          # #/ 顾客触屏；#/staff 站员台
+│       ├── App.tsx          # #/ 顾客触屏；#/staff 站员台；#/phone 顾客手机语音接力
 │       ├── styles.css
 │       ├── lib/             # api 客户端、WS 实时通道、hash 路由、性能埋点
+│       │   ├── voice-audio.ts   # WebAudio 样本播放/即时停止/缓存去重/PCM 录音
+│       │   └── voice-client.ts  # 语音证据归约、租约移交、重听、window.__VOICE__
 │       ├── components/kit.tsx
-│       ├── touch/           # TouchHome 待客页 / DepositFlow 初存 / ResumeEntry 找回 / Workspace 续办
+│       ├── touch/           # TouchHome / DepositFlow(含 VoicePanel) / ResumeEntry / Workspace
+│       │   └── VoicePanel.tsx   # 柜端语音面板（重听/移交手机/接受回移/作废态）
+│       ├── phone/
+│       │   └── PhoneVoiceApp.tsx # 手机端 #/phone?h= 语音接力页（含手机端办理）
 │       └── staff/           # StaffApp 登录与框架 + Panels 七个工作台面板
+├── scripts/
+│   └── gen-voice-audio.mjs  # 四类语音样本 WAV 生成器（零依赖，支持 --check）
 ├── server/                  # Node 后端（TypeScript，编译到 dist/server）
 │   ├── main.ts              # 入口：HTTP + WS + 静态产物 + 迁移种子
 │   ├── db.ts                # pg 连接、migrate/seed/reset
-│   ├── schema.ts            # 表结构与 36 柜格 / 2 站员种子
+│   ├── schema.ts            # 表结构与 36 柜格 / 2 站员种子（含 voice_* 四张表）
 │   ├── domain.ts            # 工作流事务、设备事件归属、一致性核对
+│   ├── voice.ts             # 语音证据序次归约、移交工单/租约、播报记录、业务投影
 │   ├── device.ts            # 柜机模拟器（auto/manual、延迟、逐条/批量确认、晚到重放）
 │   ├── bus.ts               # 事件总线（本地 EventEmitter / Redis Pub-Sub）
 │   ├── ws.ts                # /ws 浏览器实时扇出
-│   └── routes.ts            # /api/touch、/api/staff、/api/admin
+│   └── routes.ts            # /api/touch、/api/staff、/api/admin、/api/voice
 ├── tests/
 │   ├── acceptance.mjs       # 双 Chromium × 120 次整班验收（产出报告）
-│   └── lib/proc.mjs         # Chromium 进程树 RSS 采集
-├── verification/            # 验收产物：report.json、recovery-waits.csv、records-check.json、验收记录.md、截图
-├── Dockerfile               # 多阶段构建，一键启动 app
+│   ├── voice-drill.mjs      # 特征5 双端语音接力演练（6Mbps/80ms + 实际录音，46 项）
+│   └── lib/                 # proc.mjs 进程树 RSS；audio-match.mjs WAV 声学分类
+├── verification/            # 验收产物：report.json、voice-drill.json、voice-timings.csv、
+│                            # 语音演练记录.md、audio-samples/、audio/recordings/、截图
+├── Dockerfile               # 多阶段构建，一键启动 app（构建期生成语音样本）
 ├── docker-compose.yml       # postgres:18 + redis:8 + app
-└── docker-compose.verify.yml# 可选：官方 Playwright 镜像内跑验收
+└── docker-compose.verify.yml# 可选：官方 Playwright 镜像内跑 acceptance / verify-voice
 ```
 
 ## 本地启动（开发）
@@ -87,12 +100,17 @@ docker compose logs -f app
 
 App 容器启动时自动迁移表结构并种子化；`GET /api/health` 为健康检查。容器内页面：触屏 http://localhost:8080/#/ ，站员台 http://localhost:8080/#/staff （`STAFF-001 / 123456`）。
 
-可选：在 Playwright 官方镜像中运行双 Chromium 验收：
+可选：在 Playwright 官方镜像中运行双 Chromium 验收（`docker-compose.verify.yml` 同时定义 `verify`（120 次整班）与 `verify-voice`（特征 5 语音演练）两个一次性服务）：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.verify.yml up -d db redis app
+# 120 次整班验收
 docker compose -f docker-compose.yml -f docker-compose.verify.yml run --rm verify
+# 特征 5 双端语音接力演练（先校验音频样本，再跑 voice-drill）
+docker compose -f docker-compose.yml -f docker-compose.verify.yml run --rm verify-voice
 ```
+
+报告、CSV 与录音写入宿主机 `./verification/`。注意：App 镜像构建会执行 `npm run build`（其中 `build:web` 先运行 `scripts/gen-voice-audio.mjs`），修改语音代码后需重新 `build app`。
 
 ## 本题验证方式（双 Chromium 整班验收）
 
@@ -144,6 +162,86 @@ npm run verify
 | 结束办理放掉前台资源 | 收尾核对 `active=0、pendingCommands=0、deskBound=0`，36 个柜格全部 free；守卫探针收尾后总会话 121（含 `guard-probe`）亦全部 completed | ✅ |
 
 说明：C06 的 140ms 以页面内埋点（点击处理开始到含即时反馈的下一帧绘制）为准；脚本另记录 Playwright `click→进入办理页` 墙钟作为保守旁证（含自动化/CDP 与调度开销，末 20 次在 140ms 内 16/20、200ms 内 18/20、最大 296ms），不作为题目门禁。内存口径采用检查点静置后的 GC 稳态最小值，原始 RSS 序列与分进程明细保存在 `report.json` 的 `memory` 字段。
+
+> **特征 5 合入后复跑（2026-12-10，最终代码）**：语音子系统为每笔寄存在柜端挂载语音面板，初版每面板新建 AudioContext 且手势监听未清理，曾使 C05 渲染进程 RSS 增长到 103 MiB；已将播放层重构为**页面级共享 AudioContext + 全局 AudioBuffer 缓存 + 监听只绑定一次**（`web/src/lib/voice-audio.ts`）。重构后用 `node tests/acceptance.mjs` 完整复跑：**111/111 检查通过、退出码 0、120 次迭代 0 异常、页面 JS 错误 0**；C05 进程树 RSS 增长 **34.2 MiB（≤35）**，末 20 次 `deposit-primary` 反馈 **20/20 ≤140ms**（最大十余 ms），93 次回执找回页面内可操作埋点最大 215ms、墙钟最大 418ms（≤500），收尾 `active=0 / pendingCommands=0`、`/admin/reconcile` 不变量错误 0。最新 `verification/report.json`、`验收记录.md` 即该次运行产物。期间一次复跑曾因共享宿主负载导致第 7 次晚到回执场景在基线 `release-door-panel` 等待上单次超时（与语音代码无关，Workspace 不挂载语音面板），干净复跑即全绿。
+
+## 特征 5：双端语音接力（柜端 + 顾客手机）
+
+顾客戴着手套先在柜前听语音办寄存，挪开后用自己的手机接着听。柜端（顾客触屏 Chromium）与手机端（独立 Chromium 会话打开 `#/phone?h=<移交令牌>`）**都能办理、都能重听**；语音只播报「第几位顾客 + 格口编号 + 当前可证结果 + 下一步」，**绝不读取姓名、回执码、工号或 PIN**（文案模板与页面均无凭据）。
+
+### 四类可生成、可声学分辨的音频样本
+
+```bash
+node scripts/gen-voice-audio.mjs          # 零依赖纯 Node 合成 22050Hz/16-bit 单声道 WAV
+node scripts/gen-voice-audio.mjs --check  # 校验已提交样本与生成器逐字节一致
+npm run gen:voice                         # 同上（npm 脚本）
+```
+
+样本同时写入 `web/public/voice/audio/`（经 Vite/Express 对外提供）与 `verification/audio-samples/`（取证副本 + `manifest.json`，含 sha256/时长/文案模板）。每个样本用独立的音高动机、节奏型与收尾音，即使只录到开头片段也能被 `tests/lib/audio-match.mjs` 对齐分类：
+
+| 规范状态 | 文件 | 听感签名 | 播报文案（`{customer}`=第一位顾客，`{locker}`=格口） |
+| --- | --- | --- | --- |
+| `pending_confirmation` 仍待确认（等待句，不得播成成功） | `voice-pending.wav` | E5→A5 双音反复 + E4 低频等待脉冲 + B5 未解决长音 | 寄存指令已发出，设备回执仍待确认，请稍候，可随时点重听 |
+| `opened_items_remain` 门已开但格内留物 | `voice-items-remain.wav` | G4-C5-E5 开门上行 + 988/1319Hz 传感器双哔 + C4 低提示 | 柜门已打开，回执显示格内已有物品，请确认放好后点击关门落锁 |
+| `locked` 已落锁 | `voice-locked.wav` | 锁舌噪声咔哒 + C5-E5-G5-C6 解决琶音 + C 大调终止和弦 | 柜门已关闭并落锁，结果已确认，请按屏幕提示下一步；语音不播报回执码 |
+| `next_step` 正常下一步 | `voice-next.wav` | C5-D5-E5-G5 快速音阶 + 轻三连点 + G5-C6 前进双音 | 柜门已打开，请放入登记物品，然后点击「已放入，关门落锁」 |
+
+最终演练中四个样本自分类 score 均为 1.0，两两直接对齐余弦最大异态仅 0.339（自匹配 1.0）。
+
+### 服务端契约（`server/voice.ts` + `server/schema.ts`）
+
+- `voice_session` 绑定一个业务办理单（`business_session_id` 唯一）与本班顾客序称（`customer_label` 如「第一位顾客」）；同一柜端终端发起下一位顾客时，旧会话自动置 `superseded`、未使用移交工单置 `revoked` 并广播 `voice.invalidated`。
+- `voice_evidence` 是「可证结果」证据流：每条带权威 `rank`（同一设备指令的回执序次）。归约**只采纳 rank 更大的最新结果**；先到的新回执（rank 200 留物）生效，后到的同指令较早序次回执（rank 100 待确认）记 `accepted=false / older_sequence` 并广播 `voice.evidence.stale`，手机端不回退、不重播。
+- 移交走 `voice_transfer_ticket`（令牌即手机链接 `h=`）+ `lease_rev` 播放租约：接受移交时租约易主并广播 `voice.lease`，保证同一办理同一时刻只有一端播放；发起移交的一端在点击瞬间自行停声。
+- `voice_play_record` 落库每段 `first/handover_first/replay/state/lease_acquire/stop/play_end/replay_tap/fetch/invalidated` 事件及页面时钟、音频传输耗时，供与实际录音逐条核对。
+- 业务状态由真实办理事实投影（开门指令 pending→仍待确认；开门后无流水→下一步；已登记物品且落锁指令 pending→格内留物；落锁确认→已落锁），并订阅总线事件防抖刷新。
+- 主要接口（同源 `/api`）：`POST /voice/sessions`、`GET /voice/sessions/:id`、`POST /voice/sessions/:id/transfer`、`GET/POST /voice/tickets/:token`（accept）、`POST /voice/sessions/:id/events`、`GET /voice/sessions/:id/records`、`GET /voice/catalog`；演练注入与核对用管理接口 `POST /admin/voice/inject-evidence`、`GET /admin/voice/sessions[/:id/records]`（`x-admin-token`）。音频静态路径 `/voice/audio/<file>.wav`。
+
+### 前端实现
+
+- `web/src/lib/voice-audio.ts`：WebAudio 播放生成样本；新句先 `stop()` 旧源（过时句立即停）；`AudioBuffer` 按 utterance 缓存 + 在途请求去重，**重听零传输、连续移交只取当前办理所需样本**；验收开关 `window.__VOICE_TAP__` 开启后，每片段经独立 `ScriptProcessor` 透传并录制实际渲染 PCM，可导出 16-bit WAV base64。
+- `web/src/lib/voice-client.ts`：会话控制器（快照/WS 归约/租约/重听/移交/作废）、React `useVoiceClient` 钩子与 `window.__VOICE__` 演练注册表（片段时钟、录音、标记）。租约取得类首播强制播放（不受 revision 去重影响），WS 状态回声才按 revision 去重；收到状态即后台预取当前句。
+- `web/src/touch/VoicePanel.tsx`：柜端语音面板（当前句、状态徽标、`重听`、`移交到我的手机`+链接、接受手机回移横幅、作废态），挂在 `DepositFlow` 开门步骤。
+- `web/src/phone/PhoneVoiceApp.tsx`：手机端 `#/phone?h=<token>` 移动页（大按钮、手套友好），自动接受令牌接手、`重听`、`移回柜端`、柜端移交接受横幅、作废页；并含**手机端办理区**（读取本单登记物品，可直接调用 `/touch/sessions/:id/place` 完成「已放好，关门落锁」）。
+
+### 专项演练（两个 Chromium 会话 · 6 Mbps / 80 ms RTT · 实际录音核对）
+
+```bash
+npm run verify:voice        # = npm run build && node tests/voice-drill.mjs
+# 或已构建：npm run verify:voice:run
+# 对接已运行服务：BASE_URL=http://127.0.0.1:8080 node tests/voice-drill.mjs
+# 有头调试：npm run verify:voice:ui
+```
+
+`tests/voice-drill.mjs` 自动建 `luggage_voice` 库、拉起 `dist/server`、启动**两个独立 Chromium 实例**（柜端 PID 与手机 PID 不同），各自经 CDP `Network.emulateNetworkConditions` 施加 `latency=80ms / download=upload=750000 B/s`（6 Mbps），并开启逐片段 PCM 录音。剧本严格按题面编排：
+
+1. 第一位顾客 V1 柜端首播「仍待确认」→ 柜端 R1 重听（缓存命中）→ 播放中移交 H1 给手机；
+2. 手机打开令牌链接接手，取得当前结果后播出正确首句；手机 R2 重听播放中；
+3. 注入 rank 200 新回执「门已开但格内留物」→ 正在播的等待句立即停止并切换；再注入同指令 rank 100 较早序次待确认回执 → 判 stale，手机不回退、不重播；
+4. 连续移交 H2（手机→柜）、柜端 R3 第三次复听、H3（柜→手机），每次校验旧端停声与新端首句；
+5. 柜端发起第二位顾客 V2 → V1 被作废：手机旧句停止、旧重听入口卸载、旧移交再请求 409；
+6. V2 移交手机后，**在手机端真实点击办理**「已放好物品，关门落锁」，录到留物/已落锁样本。
+
+每段录音落盘 `verification/audio/recordings/*.wav`，用 `tests/lib/audio-match.mjs` 与生成样本做对齐分类，并与服务端 `voice_play_record.play_start` 按 `(voice_session_id, segment_id)` 逐条 join 核对；时点写入 `verification/voice-timings.csv` 与 `verification/voice-drill.json`，人类可读报告 `verification/语音演练记录.md`，截图在 `verification/screenshots/voice-*.png`。
+
+**2026-12-10 本隔离容器最终一次执行（Node v22.14.0 / Playwright 1.49.1 / Chromium 131.0.6778.33 双独立实例，CDP 弱网探针 84ms，脚本历时 30s）：46/46 检查全部通过，页面错误 0、控制台错误 0，退出码 0（`verification/voice-drill.json` `summary.allPass=true`；报告/CSV/11 段录音均由该次运行生成）。** 关键实测（均以实际录下的声音分析为准）：
+
+| 门禁/断言 | 实测 | 门槛 | 结论 |
+| --- | --- | --- | --- |
+| H1 手机接手取得结果→正确首句开声（pending，录音 score 1.0） | **130 ms**（冷取 77KB 样本 194.6ms，与 ticket accept 并行预取） | ≤500 ms | ✅ |
+| H2 柜端重新接手→留物句开声（items，score 0.77；WS 状态到达时已后台预取） | **21 ms**（缓存） | ≤500 ms | ✅ |
+| H3 手机再次接手→留物句开声（score 0.983，缓存） | **21 ms** | ≤500 ms | ✅ |
+| V2 新手机文档接手→正常下一步句（`next_step`，score 1.0） | **133 ms** | ≤500 ms | ✅ |
+| 移交/被新结果取代/作废后旧端声学停止（R1/R2/H2old/R3/H3-V15） | 声学帧差 **+8 / +15 / +10 / +11 / −40 ms**；`source.stop()` 设备时钟差 0 ms | ≤150 ms | ✅ |
+| 乱序回执归约 | rank200 items `accepted`；rank100 pending `older_sequence`；UI 始终 items、无新播报 | 最新可证结果 | ✅ |
+| 两端同时播同一次办理 | 跨端声学发声区间最大重叠 **0 ms**（时钟原点按导航刷新） | ≤120 ms | ✅ |
+| 三次复听音频传输 | R1/R2/R3 全部 `fetch.cached=true`、0 新请求；V1 全网请求仅 pending/items 各每端 1 次 | 只取当前所需 | ✅ |
+| 录音↔设备记录核对 | **11/11 段**按 `(voice_session_id, segment_id)` join 一致；服务端恰有 3 条 `replay_tap` | 全部一致 | ✅ |
+| 换下一位顾客 | V1 `superseded`、手机重听入口计数 0、旧 transfer 返回 409；V2 手机为全新文档接手 | 旧入口失效 | ✅ |
+| 手机端办理 | `phone-place` → `deposit_lock:confirmed`；V2 录音 items score 0.945、locked score 1.0 | 两端可办理 | ✅ |
+| 文案凭据安全 | 所有播报文案正则无 6 位回执码/123456/工号/站员姓名 | 不读凭据 | ✅ |
+
+> 说明：声学停止差值中偶有 −40ms 量级的偏差，来自 10ms 能量帧与 ScriptProcessor 块对齐的测量粒度（停止点落在提示音安静尾段时能量端点会略早于触发时钟）；设备侧 `AudioBufferSourceNode.stop()` 在调用当帧生效（`deviceStopMs=0`），录音中可听到句子被即时截断、随后为静音。判定以录音截断 + 设备停止记录双重证据为准。录音文件按 `端-会话短id-segmentId.wav` 命名（如 `phone-50b24e9f-seg_1_196.wav`），避免跨顾客/跨导航同名覆盖。
 
 ## HTTP API 摘要
 

@@ -148,6 +148,97 @@ CREATE TABLE IF NOT EXISTS device_event_log (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_eventlog_cmd ON device_event_log(command_id);
+
+-- ========== 双端语音指引（柜端 + 顾客手机） ==========
+-- 一个业务办理单对应一个语音会话；顾客序称只用于“第几位顾客”，绝不记录姓名/凭据。
+CREATE TABLE IF NOT EXISTS voice_session (
+  id                   TEXT PRIMARY KEY,              -- vs_xxxx
+  business_session_id  TEXT NOT NULL REFERENCES session(id),
+  touch_id             TEXT NOT NULL,                 -- 发起的柜端终端（kiosk-main）
+  customer_ordinal     INTEGER NOT NULL,              -- 本班第几位顾客（1,2,3…）
+  customer_label       TEXT NOT NULL,                 -- 如“第一位顾客”（不含姓名）
+  locker_id            TEXT NOT NULL,
+  status               TEXT NOT NULL DEFAULT 'active'
+                       CHECK (status IN ('active','superseded','closed')),
+  current_state        TEXT NOT NULL DEFAULT 'pending_confirmation'
+                       CHECK (current_state IN ('pending_confirmation','opened_items_remain','locked','next_step')),
+  current_utterance_id TEXT NOT NULL DEFAULT 'voice-pending',
+  current_revision      INTEGER NOT NULL DEFAULT 1,    -- 最新“可证结果”归约版本（接受新证据才递增）
+  latest_rank          INTEGER NOT NULL DEFAULT 0,     -- 最新被采纳证据的权威序次（设备回执 seq）
+  owner_endpoint       TEXT,                          -- 当前播放租约持有端 endpointId
+  owner_role           TEXT CHECK (owner_role IS NULL OR owner_role IN ('cabinet','phone')),
+  lease_rev            INTEGER NOT NULL DEFAULT 0,
+  context              JSONB NOT NULL DEFAULT '{}'::jsonb, -- 如登记物品（供手机端办理）
+  superseded_by        TEXT,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_voice_business_active ON voice_session(business_session_id);
+CREATE INDEX IF NOT EXISTS idx_voice_touch_status ON voice_session(touch_id, status);
+
+-- 语音证据流：每条都是“可证结果”的来源（设备回执/业务投影/演练注入）。
+-- rank 为权威序次（同一指令较早/较新回执）；到达顺序不影响归约，rank 小的晚到证据判 stale。
+CREATE TABLE IF NOT EXISTS voice_evidence (
+  id               BIGSERIAL PRIMARY KEY,
+  voice_session_id TEXT NOT NULL REFERENCES voice_session(id),
+  event_id         TEXT UNIQUE,
+  revision         INTEGER NOT NULL,                  -- 被采纳时写入的会话 revision；stale 为 0
+  rank             INTEGER NOT NULL,
+  state            TEXT NOT NULL,
+  utterance_id     TEXT NOT NULL,
+  command_id       TEXT,
+  source           TEXT NOT NULL DEFAULT 'business'
+                   CHECK (source IN ('created','business','device_receipt','drill_receipt')),
+  accepted         BOOLEAN NOT NULL DEFAULT true,
+  stale_reason     TEXT NOT NULL DEFAULT '',
+  payload          JSONB NOT NULL DEFAULT '{}'::jsonb,
+  text             TEXT NOT NULL DEFAULT '',
+  received_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_voice_evidence_vs ON voice_evidence(voice_session_id, id);
+
+-- 移交工单：柜端↔手机的接手令牌（手机链接 h=<token> 或页内接受）
+CREATE TABLE IF NOT EXISTS voice_transfer_ticket (
+  token                TEXT PRIMARY KEY,             -- vt_xxxx（即手机链接中的 h）
+  voice_session_id     TEXT NOT NULL REFERENCES voice_session(id),
+  target_role          TEXT NOT NULL CHECK (target_role IN ('cabinet','phone')),
+  status               TEXT NOT NULL DEFAULT 'open'
+                       CHECK (status IN ('open','accepted','revoked')),
+  created_by_endpoint  TEXT NOT NULL DEFAULT '',
+  accepted_by_endpoint TEXT,
+  lease_rev            INTEGER NOT NULL DEFAULT 0,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  accepted_at          TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_voice_ticket_vs ON voice_transfer_ticket(voice_session_id);
+
+-- 设备侧语音播报记录：播放/重听/停止/移交/音频传输事件，供与实际录音核对
+CREATE TABLE IF NOT EXISTS voice_play_record (
+  id               BIGSERIAL PRIMARY KEY,
+  voice_session_id TEXT NOT NULL REFERENCES voice_session(id),
+  endpoint_id      TEXT NOT NULL,
+  role             TEXT NOT NULL CHECK (role IN ('cabinet','phone')),
+  kind             TEXT NOT NULL,                    -- first/handover_first/replay/state/supersede/stop/lease_lost/invalidated/replay_tap/fetch/transfer/accept
+  segment_id       TEXT,
+  utterance_id     TEXT,
+  state            TEXT,
+  revision         INTEGER,
+  reason           TEXT NOT NULL DEFAULT '',
+  client_perf_ms   DOUBLE PRECISION,                 -- 页面 performance.now() 时钟
+  client_wall_at   TIMESTAMPTZ,
+  audio_url        TEXT,
+  fetch_start_perf DOUBLE PRECISION,
+  fetch_end_perf   DOUBLE PRECISION,
+  fetch_ms         DOUBLE PRECISION,
+  bytes            INTEGER,
+  sound_start_perf DOUBLE PRECISION,
+  stop_perf        DOUBLE PRECISION,
+  stop_trigger_perf DOUBLE PRECISION,
+  detail           JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_voice_play_vs ON voice_play_record(voice_session_id, id);
+CREATE INDEX IF NOT EXISTS idx_voice_play_endpoint ON voice_play_record(endpoint_id, id);
 `;
 
 // 36 个柜格：A 区偏小件、B 区中件、C 区混合
